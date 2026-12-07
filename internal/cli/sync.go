@@ -51,7 +51,6 @@ func init() {
 	f.BoolVar(&syncNoPush, "no-push", false, "Commit and pull, but don't push")
 	f.BoolVar(&syncOffline, "offline", false, "Skip git: link and install from the local repo only")
 	f.BoolVarP(&syncPackages, "packages", "p", false, "Install packages even if the package files haven't changed")
-	f.BoolVarP(&applyContinueOnError, "continue-on-error", "k", false, "Continue even if some packages fail")
 	f.BoolVarP(&applyVerbose, "verbose", "v", false, "Show detailed output")
 	f.BoolVarP(&syncYes, "yes", "y", false, "No effect: sync no longer asks")
 	f.BoolVarP(&syncApply, "apply", "a", false, "No effect: sync always links")
@@ -76,6 +75,9 @@ func runSync(cmd *cobra.Command, args []string) error {
 
 	// Repo infrastructure upgrade (shared config format).
 	if cfg.RepoVersion < currentRepoVersion && !applyDryRun {
+		if cfg.RepoVersion < 7 {
+			printMiseMigrationHint(paths.DotfilesDir)
+		}
 		cfg.RepoVersion = currentRepoVersion
 		if err := cfg.SaveShared(filepath.Join(paths.DotfilesDir, "config.yml")); err != nil {
 			return fmt.Errorf("saving updated config: %w", err)
@@ -170,7 +172,7 @@ func syncPackagesIfChanged(paths config.Paths, cfg *config.Config) error {
 		return nil
 	}
 	fmt.Printf("\nInstalling packages: %s\n", why)
-	if err := applyPackagesNew(paths, cfg, applyDryRun, applyContinueOnError, applyVerbose); err != nil {
+	if err := applyPackagesViaBootstrap(paths, cfg, applyDryRun, applyVerbose); err != nil {
 		return err
 	}
 	if applyDryRun {
@@ -184,16 +186,18 @@ func syncPackagesIfChanged(paths config.Paths, cfg *config.Config) error {
 }
 
 // packagesHash identifies what an install would do on this machine: the OS,
-// the system type, and the two package files' contents.
+// the system type, and the contents of mise/mise.toml plus any overlay files
+// (mise/mise.<system_type>.toml, mise/mise.<hostname>.toml) that exist. The
+// hash changes when any of those inputs change, so sync knows to reinstall.
 func packagesHash(dotfilesDir string, cfg *config.Config) string {
 	h := sha256.New()
 	_, _ = fmt.Fprintf(h, "os=%s\ntype=%s\n", cfg.OS, cfg.SystemType) // a hash never fails a write
-	files := []string{"common.yml"}
-	if cfg.SystemType != "" {
-		files = append(files, cfg.SystemType+".yml")
+	files := []string{filepath.Join("mise", "mise.toml")}
+	for _, name := range overlayCandidates(cfg) {
+		files = append(files, filepath.Join("mise", "mise."+name+".toml"))
 	}
 	for _, f := range files {
-		data, err := os.ReadFile(filepath.Join(dotfilesDir, "packages", f))
+		data, err := os.ReadFile(filepath.Join(dotfilesDir, f))
 		if err != nil {
 			data = []byte("(missing)")
 		}

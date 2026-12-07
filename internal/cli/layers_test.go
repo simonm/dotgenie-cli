@@ -8,13 +8,13 @@ import (
 )
 
 var boronLayers = []dotfiles.Layer{
-	{Name: "common", Files: 42, Packages: "common.yml"},
-	{Name: "server", Files: 0, Packages: "server.yml"},
+	{Name: "common", Files: 42, Packages: "mise/mise.toml"},
+	{Name: "server", Files: 0, Packages: "mise/mise.server.toml"},
 	{Name: "hosts/boron", Files: 1},
 }
 
 func TestLayerSummary(t *testing.T) {
-	want := "common (42 files, common.yml) -> server (no files, server.yml) -> hosts/boron (1 file)"
+	want := "common (42 files, mise/mise.toml) -> server (no files, mise/mise.server.toml) -> hosts/boron (1 file)"
 	if got := layerSummary(boronLayers); got != want {
 		t.Fatalf("got  %s\nwant %s", got, want)
 	}

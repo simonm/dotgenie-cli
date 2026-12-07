@@ -14,9 +14,8 @@ import (
 
 // Flags shared by sync (and its alias apply) and the linking helpers below.
 var (
-	applyDryRun          bool
-	applyContinueOnError bool
-	applyVerbose         bool
+	applyDryRun  bool
+	applyVerbose bool
 )
 
 func applyAllDotfiles(paths config.Paths, cfg *config.Config) error {

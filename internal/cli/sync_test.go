@@ -216,33 +216,39 @@ func TestSyncDryRunChangesNothing(t *testing.T) {
 
 func TestPackagesHash(t *testing.T) {
 	d := t.TempDir()
-	writeRepoFile(t, filepath.Join(d, "packages/common.yml"), "packages: [git]\n")
-	writeRepoFile(t, filepath.Join(d, "packages/server.yml"), "packages: []\n")
+	writeRepoFile(t, filepath.Join(d, "mise/mise.toml"), "[tools]\nneovim = \"latest\"\n")
+	writeRepoFile(t, filepath.Join(d, "mise/mise.server.toml"), "[tools]\n")
 	cfg := &config.Config{OS: "debian", SystemType: "server"}
 	h := packagesHash(d, cfg)
 	if packagesHash(d, cfg) != h {
 		t.Fatal("not stable")
 	}
-	writeRepoFile(t, filepath.Join(d, "packages/server.yml"), "packages: [tmux]\n")
+	writeRepoFile(t, filepath.Join(d, "mise/mise.server.toml"), "[tools]\ntmux = \"latest\"\n")
 	if packagesHash(d, cfg) == h {
-		t.Error("type file change not seen")
+		t.Error("type overlay change not seen")
 	}
 	h = packagesHash(d, cfg)
-	writeRepoFile(t, filepath.Join(d, "packages/server.yml"), "packages: [vim]\n\n")
+	writeRepoFile(t, filepath.Join(d, "mise/mise.server.toml"), "[tools]\nvim = \"latest\"\n")
 	h2 := packagesHash(d, cfg)
-	writeRepoFile(t, filepath.Join(d, "packages/server.yml"), "packages: [git]\n\n")
+	writeRepoFile(t, filepath.Join(d, "mise/mise.server.toml"), "[tools]\ngit = \"latest\"\n")
 	if packagesHash(d, cfg) == h2 {
 		t.Error("same-length change not seen")
 	}
-	writeRepoFile(t, filepath.Join(d, "packages/server.yml"), "packages: [tmux]\n")
-	writeRepoFile(t, filepath.Join(d, "packages/workstation.yml"), "packages: [firefox]\n")
+	writeRepoFile(t, filepath.Join(d, "mise/mise.server.toml"), "[tools]\ntmux = \"latest\"\n")
+	writeRepoFile(t, filepath.Join(d, "mise/mise.workstation.toml"), "[tools]\nfirefox = \"latest\"\n")
 	if packagesHash(d, cfg) != h {
-		t.Error("another type's file changed the hash")
+		t.Error("another type's overlay changed the hash")
 	}
 	if packagesHash(d, &config.Config{OS: "arch", SystemType: "server"}) == h {
 		t.Error("OS change not seen")
 	}
 	if packagesHash(d, &config.Config{OS: "debian", SystemType: "workstation"}) == h {
 		t.Error("type change not seen")
+	}
+	// A host overlay should influence the hash when the hostname matches.
+	writeRepoFile(t, filepath.Join(d, "mise/mise.myhost.toml"), "[tools]\nhost_only = \"latest\"\n")
+	hostCfg := &config.Config{OS: "debian", SystemType: "server", Hostname: "myhost"}
+	if packagesHash(d, hostCfg) == packagesHash(d, cfg) {
+		t.Error("host overlay not hashed when hostname matches")
 	}
 }

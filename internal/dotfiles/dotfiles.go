@@ -72,7 +72,7 @@ type Layer struct {
 	Name     string // "common", the system type, or "hosts/<hostname>"
 	Dir      string // <repo>/dotfiles/<Name>
 	Files    int    // files in the layer, across all targets; 0 if Dir is missing
-	Packages string // the layer's package file ("common.yml", "<type>.yml") if it exists
+	Packages string // the layer's mise config file ("mise.toml", "mise.<name>.toml") if it exists
 }
 
 // Layers returns the layers that apply on this machine, in the order they're
@@ -95,15 +95,31 @@ func (m *Manager) Layers() []Layer {
 			}
 			return nil
 		})
-		if !strings.HasPrefix(name, "hosts/") {
-			pkg := name + ".yml"
-			if _, err := os.Stat(filepath.Join(m.DotfilesDir, "packages", pkg)); err == nil {
+		if pkg := miseFileFor(name, m.Hostname); pkg != "" {
+			if _, err := os.Stat(filepath.Join(m.DotfilesDir, pkg)); err == nil {
 				l.Packages = pkg
 			}
 		}
 		layers = append(layers, l)
 	}
 	return layers
+}
+
+// miseFileFor returns the mise overlay path (relative to the dotfiles repo
+// root) that corresponds to a given layer name.
+//
+//	common            -> mise/mise.toml
+//	hosts/<hostname>  -> mise/mise.<hostname>.toml
+//	<systemtype>      -> mise/mise.<systemtype>.toml
+func miseFileFor(layerName, hostname string) string {
+	switch {
+	case layerName == "common":
+		return filepath.Join("mise", "mise.toml")
+	case strings.HasPrefix(layerName, "hosts/"):
+		return filepath.Join("mise", "mise."+hostname+".toml")
+	default:
+		return filepath.Join("mise", "mise."+layerName+".toml")
+	}
 }
 
 // CollectFiles gathers all dotfiles from the layers for specified targets
