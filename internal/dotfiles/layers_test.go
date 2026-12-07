@@ -17,7 +17,7 @@ func write(t *testing.T, path, body string) {
 	}
 }
 
-// repo is Boron's shape: common files, a server package file but no server
+// repo is Boron's shape: common files, a server mise overlay but no server
 // folder, and a host layer.
 func repo(t *testing.T) string {
 	d := t.TempDir()
@@ -25,8 +25,8 @@ func repo(t *testing.T) string {
 	write(t, filepath.Join(d, "dotfiles/common/home/.config/x"), "common")
 	write(t, filepath.Join(d, "dotfiles/common/home/.config/.gitkeep"), "")
 	write(t, filepath.Join(d, "dotfiles/hosts/boron/home/.config/x"), "host")
-	write(t, filepath.Join(d, "packages/common.yml"), "packages: []\n")
-	write(t, filepath.Join(d, "packages/server.yml"), "packages: []\n")
+	write(t, filepath.Join(d, "mise/mise.toml"), "[tools]\n")
+	write(t, filepath.Join(d, "mise/mise.server.toml"), "[tools]\n")
 	return d
 }
 
@@ -34,8 +34,8 @@ func TestLayers(t *testing.T) {
 	d := repo(t)
 	got := NewManager(d, t.TempDir(), "server", "boron").Layers()
 	want := []Layer{
-		{Name: "common", Files: 2, Packages: "common.yml"},
-		{Name: "server", Files: 0, Packages: "server.yml"},
+		{Name: "common", Files: 2, Packages: filepath.Join("mise", "mise.toml")},
+		{Name: "server", Files: 0, Packages: filepath.Join("mise", "mise.server.toml")},
 		{Name: "hosts/boron", Files: 1},
 	}
 	if len(got) != len(want) {

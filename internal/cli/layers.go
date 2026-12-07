@@ -44,7 +44,7 @@ func layerWarnings(systemType string, layers []dotfiles.Layer) []string {
 	}
 	for _, l := range layers {
 		if l.Name == systemType && l.Files == 0 && l.Packages == "" {
-			return []string{fmt.Sprintf("the %s layer is empty: no files in dotfiles/%s/ and no packages/%s.yml", systemType, systemType, systemType)}
+			return []string{fmt.Sprintf("the %s layer is empty: no files in dotfiles/%s/ and no mise/mise.%s.toml", systemType, systemType, systemType)}
 		}
 	}
 	return nil

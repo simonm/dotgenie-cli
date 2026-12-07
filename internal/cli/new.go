@@ -9,7 +9,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const currentRepoVersion = 6
+const currentRepoVersion = 7
 
 var newCmd = &cobra.Command{
 	Use:   "new",
@@ -18,13 +18,12 @@ var newCmd = &cobra.Command{
 
 This creates a starter dotfiles repo with:
   - Directory structure (common/, workstation/, hosts/<hostname>/)
-  - Example package files for your detected OS
-  - Package lists for system and mise tools
+  - A starter mise.toml for system packages and dev tools
   - Initial config.yml
 
 After running this, you can:
   1. Add your dotfiles with 'dotgenie adopt'
-  2. Edit packages/*.yml to specify your packages
+  2. Edit mise.toml (and overlays) to declare your packages and tools
   3. Run 'dotgenie sync' to link and install
 
 Example:
@@ -57,7 +56,6 @@ func runNew(cmd *cobra.Command, args []string) error {
 	dirs = append(dirs,
 		fmt.Sprintf("dotfiles/hosts/%s/home/.config", cfg.Hostname),
 		fmt.Sprintf("dotfiles/hosts/%s/etc", cfg.Hostname),
-		"packages",
 	)
 
 	for _, dir := range dirs {
@@ -68,11 +66,11 @@ func runNew(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Println("✓ Created directory structure")
 
-	// Create package files
-	if err := createPackageFiles(paths.DotfilesDir, cfg); err != nil {
+	// Create starter mise.toml
+	if err := createMiseTemplate(paths.DotfilesDir, cfg); err != nil {
 		return err
 	}
-	fmt.Println("✓ Created package files")
+	fmt.Println("✓ Created mise.toml")
 
 	// Create shared config (committed to repo)
 	cfg.RepoVersion = currentRepoVersion
@@ -126,81 +124,141 @@ func runNew(cmd *cobra.Command, args []string) error {
 
 	fmt.Printf("\nNext steps:\n")
 	fmt.Printf("  1. Add dotfiles:     dotgenie adopt ~/.config/nvim\n")
-	fmt.Printf("  2. Edit packages:    $EDITOR %s/packages/common.yml\n", paths.DotfilesDir)
+	fmt.Printf("  2. Edit packages:    $EDITOR %s/mise/mise.toml\n", paths.DotfilesDir)
+	fmt.Printf("                       (see %s/mise/*.example for overlays)\n", paths.DotfilesDir)
 	fmt.Printf("  3. Link and install: dotgenie sync\n")
 	fmt.Printf("  4. Push to GitHub:   cd %s && git remote add origin <url> && git push -u origin main\n", paths.DotfilesDir)
 
 	return nil
 }
 
-func createPackageFiles(dotfilesDir string, _ *config.Config) error {
-	// Common: system packages + mise tools for all machines
-	commonPkgs := `# Packages for all systems
-# System packages are installed via yay (Arch), apt-get (Debian/Ubuntu), or brew (macOS).
-# Mise packages get the latest versions regardless of OS (mise is auto-installed).
-packages:
-  - git
-  - curl
-  - wget
-  - rsync
-  - less
-  - htop
-  - tree
-  - fish
-
-mise_packages:
-  - node@lts
-  - python@latest
-  - bat@latest
-  - ripgrep@latest
-  - fd@latest
-  - fzf@latest
-  - jq@latest
-  - zoxide@latest
-  - starship@latest
-  - eza@latest
-`
-	if err := os.WriteFile(filepath.Join(dotfilesDir, "packages/common.yml"), []byte(commonPkgs), 0644); err != nil {
+func createMiseTemplate(dotfilesDir string, _ *config.Config) error {
+	miseDir := filepath.Join(dotfilesDir, "mise")
+	if err := os.MkdirAll(miseDir, 0755); err != nil {
 		return err
 	}
 
-	// Workstation: GUI apps + heavier dev tools
-	workstationPkgs := `# Additional packages for workstations (desktop/laptop with GUI)
-# These are additive on top of common.yml.
-packages:
-  - base-devel:
-      debian: build-essential
-      ubuntu: build-essential
-  # - firefox
-  # - ghostty
+	// Active base: loaded on every machine. Kept minimal; users add more
+	// as they go. Rules:
+	//   - pacman:/apt:/dnf: are safe as flat strings; mise auto-skips a
+	//     manager that isn't on the host.
+	//   - brew: MUST be gated with os = ["macos"] or mise installs
+	//     Homebrew on Linux.
+	base := `# dotgenie packages: base layer, loaded on every machine.
+#
+# Overlays:
+#   mise.<system_type>.toml  - added via mise -E <system_type>
+#   mise.<hostname>.toml     - added via mise -E <hostname>
+#
+# See the .example files in this directory for richer starter configs.
 
-mise_packages:
-  - go@latest
-  - rust@latest
-  - lazygit@latest
-  - neovim@latest
-  - yazi@latest
-  - tmux@latest
+[bootstrap.packages]
+"pacman:git"  = "latest"
+"apt:git"     = "latest"
+"dnf:git"     = "latest"
+
+"pacman:fish" = "latest"
+"apt:fish"    = "latest"
+"dnf:fish"    = "latest"
+
+[bootstrap.packages."brew:git"]
+version = "latest"
+os = ["macos"]
+
+[bootstrap.packages."brew:fish"]
+version = "latest"
+os = ["macos"]
+
+[tools]
+neovim = "latest"
+ripgrep = "latest"
+fd = "latest"
+fzf = "latest"
+bat = "latest"
+starship = "latest"
 `
-	if err := os.WriteFile(filepath.Join(dotfilesDir, "packages/workstation.yml"), []byte(workstationPkgs), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(miseDir, "mise.toml"), []byte(base), 0644); err != nil {
 		return err
 	}
 
-	// Server: minimal additions
-	serverPkgs := `# Additional packages for servers
-# These are additive on top of common.yml.
-packages:
-  - build-essential:
-      arch: base-devel
-  # - docker
-  # - nginx
+	// Example overlay files. Not loaded until copied (dropping the
+	// .example suffix); mise.<env>.toml is the pattern it looks for.
+	examples := map[string]string{
+		"mise.workstation.toml.example": `# Workstation overlay example.
+# Copy to mise.workstation.toml to activate when system_type: workstation.
+# Loaded on top of mise.toml.
 
-mise_packages:
-  - neovim@latest
-  - tmux@latest
-`
-	if err := os.WriteFile(filepath.Join(dotfilesDir, "packages/server.yml"), []byte(serverPkgs), 0644); err != nil {
-		return err
+[bootstrap.packages]
+# Build toolchain
+"pacman:base-devel"      = "latest"
+"apt:build-essential"    = "latest"
+"dnf:@development-tools" = "latest"
+
+# Terminal emulators (uncomment what you use)
+# "pacman:kitty" = "latest"
+# "apt:kitty"    = "latest"
+# "dnf:kitty"    = "latest"
+# "pacman:ghostty" = "latest"   # from chaotic-aur on Arch
+
+# Browsers
+# "pacman:firefox" = "latest"
+# "apt:firefox"    = "latest"
+# "dnf:firefox"    = "latest"
+
+# macOS GUI apps need a brew cask plugin; see mise bootstrap docs.
+
+[tools]
+go = "latest"
+rust = "latest"
+node = "lts"
+python = "latest"
+lazygit = "latest"
+yazi = "latest"
+tmux = "latest"
+`,
+		"mise.server.toml.example": `# Server overlay example.
+# Copy to mise.server.toml to activate when system_type: server.
+# Loaded on top of mise.toml.
+
+[bootstrap.packages]
+"pacman:base-devel"      = "latest"
+"apt:build-essential"    = "latest"
+"dnf:@development-tools" = "latest"
+
+# Useful server tools
+# "pacman:fail2ban" = "latest"
+# "apt:fail2ban"    = "latest"
+# "dnf:fail2ban"    = "latest"
+
+[tools]
+tmux = "latest"
+sops = "latest"
+age = "latest"
+`,
+		"mise.minimal.toml.example": `# Minimal overlay example.
+# Copy to mise.minimal.toml to activate when system_type: minimal.
+# Loaded on top of mise.toml. Use for work machines where you want little
+# beyond common.
+
+[tools]
+tmux = "latest"
+`,
+		"mise.hostname.toml.example": `# Per-host overlay example.
+# Rename to mise.<your-hostname>.toml to activate on that machine.
+# Loaded on top of all other layers on the matching host.
+
+[bootstrap.packages]
+# "pacman:some-host-specific-tool" = "latest"
+
+[tools]
+# some-host-specific-tool = "latest"
+`,
+	}
+
+	for name, body := range examples {
+		if err := os.WriteFile(filepath.Join(miseDir, name), []byte(body), 0644); err != nil {
+			return err
+		}
 	}
 
 	return nil
@@ -243,11 +301,13 @@ Managed with [dotgenie](https://github.com/simonm/dotgenie-cli).
 
 ## Package Management
 
-Edit files in %s to manage packages:
+Packages and dev tools are declared in %s and overlay files. dotgenie
+runs ` + "`mise bootstrap`" + ` to install them.
 
-- %s - All systems
-- %s - GUI systems only
-- %s - OS-specific packages
+- %s - every machine
+- %s - overlay for system_type: workstation
+- %s - overlay for system_type: server
+- %s - optional per-host overlay
 
 `, "```bash\n",
 		`# Install dotgenie
@@ -270,10 +330,11 @@ dotgenie sync
 dotgenie adopt --scope workstation ~/.config/hypr  # Add to workstation
 dotgenie adopt --scope host ~/.config/monitors.xml # Add to this host only
 `, "```\n",
-		"`packages/`",
-		"`common.yml`",
-		"`workstation.yml`",
-		fmt.Sprintf("`%s.yml`", cfg.OS),
+		"`mise/`",
+		"`mise/mise.toml`",
+		"`mise/mise.workstation.toml`",
+		"`mise/mise.server.toml`",
+		fmt.Sprintf("`mise/mise.%s.toml`", cfg.Hostname),
 	)
 
 	return os.WriteFile(filepath.Join(dotfilesDir, "README.md"), []byte(readme), 0644)
