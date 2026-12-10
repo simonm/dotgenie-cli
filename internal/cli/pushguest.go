@@ -279,7 +279,10 @@ func (s sshRemote) Run(script string, stdin []byte, stdout io.Writer) error {
 	}
 	// The remote login shell may be fish; sh -c '...' reads the same in fish
 	// and in POSIX shells.
-	cmd := exec.Command("ssh", s.host, "sh -c '"+script+"'")
+	// -T: never ask for a terminal. stdin is the payload, not a tty, so an
+	// ssh_config "RequestTTY yes" would only print "Pseudo-terminal will not
+	// be allocated" on every call.
+	cmd := exec.Command("ssh", "-T", s.host, "sh -c '"+script+"'")
 	cmd.Stdin = bytes.NewReader(stdin)
 	cmd.Stdout = stdout
 	cmd.Stderr = os.Stderr
