@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"archive/tar"
 	"bytes"
 	"io"
 	"os"
@@ -8,28 +9,25 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/simonm/dotgenie/internal/guest"
 )
 
 // localRemote is a guest whose home is a local directory: the scripts run
-// under sh with HOME set to it, and Sync is a local rsync.
+// under sh with HOME set to it.
 type localRemote struct{ home string }
 
 func (l localRemote) Name() string { return "local" }
 
-func (l localRemote) Run(script, stdin string, stdout io.Writer) error {
+func (l localRemote) Run(script string, stdin []byte, stdout io.Writer) error {
 	cmd := exec.Command("sh", "-c", script)
 	cmd.Dir = l.home
 	cmd.Env = append(os.Environ(), "HOME="+l.home)
-	cmd.Stdin = strings.NewReader(stdin)
+	cmd.Stdin = bytes.NewReader(stdin)
 	cmd.Stdout = stdout
 	cmd.Stderr = os.Stderr
 	return cmd.Run()
-}
-
-func (l localRemote) Sync(dir string, dryRun bool, stdout io.Writer) error {
-	return rsyncTo(dir, l.home, dryRun, stdout)
 }
 
 func commitAll(t *testing.T, dir string) {
@@ -51,6 +49,9 @@ func guestRepo(t *testing.T) string {
 	writeRepoFile(t, filepath.Join(d, guest.GuestHome, ".config/mise/conf.d/20-system.toml"), "[tools]\n")
 	writeRepoFile(t, filepath.Join(d, guest.GuestHome, ".local/bin/hello"), "#!/bin/sh\necho hi\n")
 	if err := os.Chmod(filepath.Join(d, guest.GuestHome, ".local/bin/hello"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("config.fish", filepath.Join(d, guest.CommonHome, ".config/fish/link.fish")); err != nil {
 		t.Fatal(err)
 	}
 	writeRepoFile(t, filepath.Join(d, ".gitignore"), "dotfiles/common/home/.config/fish/fish_variables\n")
@@ -113,8 +114,11 @@ func TestPushGuest(t *testing.T) {
 	if fi, err := os.Lstat(filepath.Join(home, ".config/fish/config.fish")); err != nil || fi.Mode()&os.ModeSymlink != 0 {
 		t.Errorf("config.fish should be a real file: %v %v", fi, err)
 	}
-	if m := guest.ParseManifest(readHome(t, home, guest.ManifestPath)); len(m) != 4 {
+	if m := guest.ParseManifest(readHome(t, home, guest.ManifestPath)); len(m) != 5 {
 		t.Errorf("manifest: %v", m)
+	}
+	if target, err := os.Readlink(filepath.Join(home, ".config/fish/link.fish")); err != nil || target != "config.fish" {
+		t.Errorf("symlink not kept: %q %v", target, err)
 	}
 	if !strings.Contains(out.String(), "uncommitted changes") {
 		t.Errorf("no note about the uncommitted edit:\n%s", out.String())
@@ -152,7 +156,7 @@ func TestPushGuestDryRunChangesNothing(t *testing.T) {
 	if len(entries) != 1 || readHome(t, home, ".config/starship.toml") != "theirs\n" {
 		t.Errorf("dry run changed the home: %v", entries)
 	}
-	for _, want := range []string{"Would send 4 files", "Would move 1 existing files", "~/.config/starship.toml", "Would install mise"} {
+	for _, want := range []string{"Would send 5 files", "Would move 1 existing files", "replace ~/.config/starship.toml", "new     ~/.local/bin/hello", "Would install mise"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("output lacks %q:\n%s", want, out.String())
 		}
@@ -177,6 +181,60 @@ func TestPushGuestManifestCantDeleteOutsideIt(t *testing.T) {
 	}
 }
 
+// A file dotgenie owns that has become a symlink on the remote is replaced,
+// not written through: the target outside home keeps its content.
+func TestPushGuestDoesntWriteThroughSymlinks(t *testing.T) {
+	repo := guestRepo(t)
+	home := t.TempDir()
+	r := localRemote{home: home}
+	if err := pushGuest(repo, r, pushGuestOpts{Stamp: "S"}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "precious")
+	writeRepoFile(t, outside, "precious\n")
+	owned := filepath.Join(home, ".config/fish/config.fish")
+	if err := os.Remove(owned); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, owned); err != nil {
+		t.Fatal(err)
+	}
+	if err := pushGuest(repo, r, pushGuestOpts{Stamp: "S2"}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if got := readHome(t, filepath.Dir(outside), "precious"); got != "precious\n" {
+		t.Errorf("wrote through a symlink: %q", got)
+	}
+	if got := readHome(t, home, ".config/fish/config.fish"); got != "fish\n" {
+		t.Errorf("config.fish: %q", got)
+	}
+}
+
+func TestGuestTarHasNoDirectories(t *testing.T) {
+	b, err := guestTar([]guest.File{{Path: ".config/a/b", Content: []byte("x")}, {Path: ".config/l", Link: "a"}}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := tar.NewReader(bytes.NewReader(b))
+	var names []string
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h.Typeflag == tar.TypeDir {
+			t.Errorf("directory entry %s", h.Name)
+		}
+		names = append(names, h.Name)
+	}
+	if strings.Join(names, ",") != ".config/a/b,.config/l,"+guest.ManifestPath {
+		t.Errorf("entries: %v", names)
+	}
+}
+
 func TestCheckGuestHost(t *testing.T) {
 	for _, ok := range []string{"s1-box", "me@box.example.com", "box"} {
 		if err := checkGuestHost(ok); err != nil {
@@ -191,7 +249,7 @@ func TestCheckGuestHost(t *testing.T) {
 }
 
 func TestGuestScriptsHaveNoSingleQuotes(t *testing.T) {
-	for _, s := range []string{guestCheckScript, guestReadManifest, guestExistsScript, guestBackupScript, guestRemoveScript, guestToolsScript} {
+	for _, s := range []string{guestCheckScript, guestReadManifest, guestExistsScript, guestBackupScript, guestRemoveScript, guestExtractScript, guestToolsScript} {
 		if strings.Contains(s, "'") {
 			t.Errorf("script would break sh -c '...': %s", s)
 		}
