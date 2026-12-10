@@ -49,6 +49,7 @@ func init() {
 	rootCmd.AddCommand(adoptCmd)
 	rootCmd.AddCommand(forgetCmd)
 	rootCmd.AddCommand(syncCmd)
+	rootCmd.AddCommand(pushGuestCmd)
 	rootCmd.AddCommand(statusCmd)
 }
 

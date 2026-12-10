@@ -8,7 +8,8 @@ A fast, simple dotfiles manager written in Go.
 - **Layered configuration** - `common/` -> `workstation/` or `server/` -> `hosts/<hostname>/`
 - **Multi-target support** - Manage `home/`, `etc/`, `var/`, `usr/` files
 - **Direct symlinks** - Edit `~/.config/foo` and it edits your managed file
-- **Package management** - Declarative `mise.toml` per layer, installed by `mise bootstrap`
+- **Package management** - A mise config fragment per layer, installed by `mise bootstrap`
+- **Guest hosts** - Copy a cut-down environment to machines you don't own, with no clone or write-back
 - **Cross-platform** - Linux (Arch, Ubuntu, Debian, Fedora) and macOS
 
 ## Installation
@@ -68,6 +69,7 @@ dotgenie sync
 | `adopt <path>` | Import existing configs into management |
 | `forget <path>` | Remove configs from management |
 | `sync` (or `apply`) | Commit, pull, push, link dotfiles, install changed packages |
+| `push-guest <host>` | Copy the guest subset to a host you don't own, over ssh |
 | `upgrade` | Upgrade dotgenie to the latest release |
 
 ### new
@@ -151,6 +153,16 @@ dotgenie status                   # Check home files
 dotgenie status --system          # Also check system files (etc/, var/)
 ```
 
+### push-guest
+
+Copy a cut-down environment to a guest host: a machine you log in to but don't own. See [Guest Hosts](#guest-hosts).
+
+```bash
+dotgenie push-guest work-box --dry-run   # What would be copied, moved aside, deleted
+dotgenie push-guest work-box             # Copy, then install mise and the guest's tools
+dotgenie push-guest work-box --no-tools  # Copy files only
+```
+
 ### upgrade
 
 Upgrade dotgenie to the latest GitHub release:
@@ -181,6 +193,9 @@ The upgrade replaces the running binary in-place. If the install directory is no
 |   |       +-- udev/rules.d/
 |   +-- server/
 |   |   +-- home/             # -> $HOME (headless servers)
+|   +-- guest/                # Not linked: sent by push-guest
+|   |   +-- allow             # What guests take from common/home
+|   |   +-- home/             # Guest-only files, e.g. its mise fragment
 |   +-- hosts/
 |       +-- xenon/
 |           +-- home/         # -> $HOME (this host only)
@@ -283,6 +298,28 @@ Rules of thumb:
 - Any package in `[bootstrap.packages]` can be marked `state = "absent"` to declare it removed. (Tools don't support that yet; uninstall them manually.)
 
 See [mise bootstrap docs](https://mise.jdx.dev/bootstrap.html) for the full format, including services, files, firewall rules, macOS defaults, and per-OS filters.
+
+## Guest Hosts
+
+Some machines aren't yours: servers you log in to, where your personal repo, its credentials and its push access don't belong. `dotgenie push-guest <host>` sends them a subset of your environment as plain files, from your own machine, over ssh:
+
+- `dotfiles/guest/allow` lists what the guest takes from `common/home`, one path per line. A directory takes everything under it; `!path` excludes. Nothing else in common goes, including files added to common later.
+- `dotfiles/guest/home/` is the guest layer. Everything in it goes too, and it wins over common at the same path. Its mise fragment, `.config/mise/conf.d/20-system.toml`, should hold `[tools]` only: nothing that needs sudo.
+- Only committed files go. Uncommitted edits and anything git ignores (machine state such as fish's `fish_variables`) stay behind.
+
+```
+# dotfiles/guest/allow
+.config/fish
+!.config/fish/conf.d/grc.fish
+.config/nvim
+.config/starship.toml
+```
+
+The guest gets no clone, no dotgenie and no git credentials, and edits made there don't flow back. The host name is whatever ssh accepts (a `~/.ssh/config` alias or `user@host`) and is never written to the repo.
+
+On the guest, `~/.local/state/dotgenie/guest-manifest` lists what the last push put there. A push moves aside any file it would overwrite that isn't on that list (`<file>.dotgenie-bak.<time>`), deletes listed files it no longer sends, and touches nothing else: no `--delete`, and existing directories keep their modes. Then it installs mise into `~/.local/bin` if it's missing and runs `mise install` for the guest's tools. The guest needs `rsync` and outbound access to the tools' downloads (GitHub releases, for most).
+
+Your login shell on the guest isn't changed.
 
 ## Configuration
 
