@@ -8,13 +8,13 @@ import (
 )
 
 var boronLayers = []dotfiles.Layer{
-	{Name: "common", Files: 42, Packages: "mise/mise.toml"},
-	{Name: "server", Files: 0, Packages: "mise/mise.server.toml"},
+	{Name: "common", Files: 42, Mise: []string{"10-common.toml"}},
+	{Name: "server", Files: 1, Mise: []string{"20-system.toml"}},
 	{Name: "hosts/boron", Files: 1},
 }
 
 func TestLayerSummary(t *testing.T) {
-	want := "common (42 files, mise/mise.toml) -> server (no files, mise/mise.server.toml) -> hosts/boron (1 file)"
+	want := "common (42 files, mise 10-common.toml) -> server (1 file, mise 20-system.toml) -> hosts/boron (1 file)"
 	if got := layerSummary(boronLayers); got != want {
 		t.Fatalf("got  %s\nwant %s", got, want)
 	}
@@ -22,7 +22,7 @@ func TestLayerSummary(t *testing.T) {
 
 func TestLayerWarnings(t *testing.T) {
 	if w := layerWarnings("server", boronLayers); len(w) != 0 {
-		t.Errorf("server with a package file: %v", w)
+		t.Errorf("server with a mise fragment: %v", w)
 	}
 	empty := []dotfiles.Layer{{Name: "common", Files: 3}, {Name: "server"}, {Name: "hosts/boron"}}
 	cases := map[string]struct {

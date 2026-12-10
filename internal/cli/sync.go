@@ -76,7 +76,7 @@ func runSync(cmd *cobra.Command, args []string) error {
 	// Repo infrastructure upgrade (shared config format).
 	if cfg.RepoVersion < currentRepoVersion && !applyDryRun {
 		if cfg.RepoVersion < 7 {
-			printMiseMigrationHint(paths.DotfilesDir)
+			printOldMiseLayoutHint(paths.DotfilesDir)
 		}
 		cfg.RepoVersion = currentRepoVersion
 		if err := cfg.SaveShared(filepath.Join(paths.DotfilesDir, "config.yml")); err != nil {
@@ -186,22 +186,20 @@ func syncPackagesIfChanged(paths config.Paths, cfg *config.Config) error {
 }
 
 // packagesHash identifies what an install would do on this machine: the OS,
-// the system type, and the contents of mise/mise.toml plus any overlay files
-// (mise/mise.<system_type>.toml, mise/mise.<hostname>.toml) that exist. The
-// hash changes when any of those inputs change, so sync knows to reinstall.
+// the system type, and the name and contents of each mise fragment that
+// applies here (see miseFragments). Adding, removing, renaming or editing a
+// fragment in any of this machine's layers changes it; another machine's
+// layers don't.
 func packagesHash(dotfilesDir string, cfg *config.Config) string {
 	h := sha256.New()
 	_, _ = fmt.Fprintf(h, "os=%s\ntype=%s\n", cfg.OS, cfg.SystemType) // a hash never fails a write
-	files := []string{filepath.Join("mise", "mise.toml")}
-	for _, name := range overlayCandidates(cfg) {
-		files = append(files, filepath.Join("mise", "mise."+name+".toml"))
-	}
-	for _, f := range files {
-		data, err := os.ReadFile(filepath.Join(dotfilesDir, f))
+	names, byName := miseFragments(dotfilesDir, cfg)
+	for _, n := range names {
+		data, err := os.ReadFile(byName[n])
 		if err != nil {
-			data = []byte("(missing)")
+			data = []byte("(unreadable)")
 		}
-		_, _ = fmt.Fprintf(h, "%s %d\n", f, len(data))
+		_, _ = fmt.Fprintf(h, "%s %s %d\n", n, relPath(dotfilesDir, byName[n]), len(data))
 		_, _ = h.Write(data)
 	}
 	return hex.EncodeToString(h.Sum(nil))[:16]

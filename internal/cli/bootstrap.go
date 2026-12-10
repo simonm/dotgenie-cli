@@ -5,77 +5,88 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/simonm/dotgenie/internal/config"
+	"github.com/simonm/dotgenie/internal/dotfiles"
 )
 
-// applyPackagesViaBootstrap installs system packages and mise tools declared
-// in the dotfiles repo's mise.toml and overlays (mise.<system_type>.toml,
-// mise.<hostname>.toml) using `mise bootstrap`. mise handles cross-OS name
-// resolution (pacman: vs apt: vs dnf: vs brew:) and auto-skips managers that
-// are not installed on the host.
+// miseFragments returns the mise config fragments that apply on this
+// machine, keyed by name, each the path in the layer that wins: a later
+// layer's fragment replaces an earlier one of the same name, exactly as the
+// link does. names lists them in the order mise loads them.
+func miseFragments(dotfilesDir string, cfg *config.Config) (names []string, byName map[string]string) {
+	byName = map[string]string{}
+	mgr := dotfiles.NewManager(dotfilesDir, "", cfg.SystemType, cfg.Hostname)
+	for _, l := range mgr.Layers() {
+		for i, p := range l.MiseFragments() {
+			if _, seen := byName[l.Mise[i]]; !seen {
+				names = append(names, l.Mise[i])
+			}
+			byName[l.Mise[i]] = p
+		}
+	}
+	sort.Strings(names)
+	return names, byName
+}
+
+// applyPackagesViaBootstrap installs the system packages and mise tools the
+// layers declare, by running `mise bootstrap --only packages,tools`. Each
+// layer keeps its mise config as fragments in .config/mise/conf.d, which
+// sync has just linked into ~/.config/mise/conf.d, so mise reads exactly
+// what applies on this machine without any flags from dotgenie, and so does
+// every other mise command and the shell.
 func applyPackagesViaBootstrap(paths config.Paths, cfg *config.Config, dryRun, verbose bool) error {
 	fmt.Println("\n--- Packages ---")
 
-	miseDir := filepath.Join(paths.DotfilesDir, "mise")
-	base := filepath.Join(miseDir, "mise.toml")
-	if _, err := os.Stat(base); os.IsNotExist(err) {
-		fmt.Println("  No mise/mise.toml found in dotfiles repo, skipping packages")
+	names, byName := miseFragments(paths.DotfilesDir, cfg)
+	if len(names) == 0 {
+		fmt.Printf("  No mise config in any layer (dotfiles/<layer>/%s/*.toml), skipping packages\n", dotfiles.MiseConfDir)
+		printOldMiseLayoutHint(paths.DotfilesDir)
 		return nil
 	}
 
-	// Install mise if needed (lives in packages.go)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return fmt.Errorf("finding home directory: %w", err)
+	}
+	confD := filepath.Join(home, strings.TrimPrefix(dotfiles.MiseConfDir, "home/"))
+	for _, n := range names {
+		fmt.Printf("  %s\n", relPath(paths.DotfilesDir, byName[n]))
+		if dryRun {
+			continue
+		}
+		if dest, err := os.Readlink(filepath.Join(confD, n)); err != nil || dest != byName[n] {
+			fmt.Printf("  Warning: %s isn't linked to it, so mise won't read it\n", filepath.Join(confD, n))
+		}
+	}
+	if warning := globalToolsWarning(filepath.Join(filepath.Dir(confD), "config.toml")); warning != "" {
+		fmt.Println("  Note: " + warning)
+	}
+
 	if err := installMise(dryRun); err != nil {
 		return fmt.Errorf("installing mise: %w", err)
 	}
 	miseBin := findMiseBin()
 	if miseBin == "" {
-		if dryRun {
-			miseBin = "mise"
-		} else {
+		if !dryRun {
 			return fmt.Errorf("mise binary not found after install")
 		}
+		miseBin = "mise"
 	}
 
-	// Trust the base config and any overlays that exist.
-	files := []string{base}
-	var envs []string
-	for _, name := range overlayCandidates(cfg) {
-		overlay := filepath.Join(miseDir, "mise."+name+".toml")
-		if _, err := os.Stat(overlay); err == nil {
-			files = append(files, overlay)
-			envs = append(envs, name)
-		}
-	}
-
-	for _, f := range files {
-		trustCmd := exec.Command(miseBin, "trust", f)
-		trustCmd.Stdout = os.Stdout
-		trustCmd.Stderr = os.Stderr
-		if err := trustCmd.Run(); err != nil {
-			return fmt.Errorf("mise trust %s: %w", f, err)
-		}
-	}
-
-	// Build the bootstrap command.
-	args := []string{"-C", miseDir}
-	if len(envs) > 0 {
-		args = append(args, "-E", strings.Join(envs, ","))
-	}
+	args := []string{"bootstrap", "--only", "packages,tools"}
 	if dryRun {
-		args = append(args, "bootstrap", "status")
-	} else {
-		args = append(args, "bootstrap", "--only", "packages,tools")
+		args = append(args, "--dry-run")
 	}
-
-	fmt.Printf("  Loaded: %s\n", strings.Join(relPaths(paths.DotfilesDir, files), ", "))
-	if len(envs) > 0 {
-		fmt.Printf("  Envs:   %s\n", strings.Join(envs, ","))
+	if verbose {
+		args = append(args, "--verbose")
 	}
 	fmt.Printf("  Running: %s %s\n", miseBin, strings.Join(args, " "))
 
 	cmd := exec.Command(miseBin, args...)
+	cmd.Dir = home // not inside a project whose mise.toml would add to the config
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -85,79 +96,48 @@ func applyPackagesViaBootstrap(paths config.Paths, cfg *config.Config, dryRun, v
 	return nil
 }
 
-// overlayCandidates returns the layer names dotgenie will look for as
-// mise.<name>.toml overlays, in mise -E order (less specific first).
-func overlayCandidates(cfg *config.Config) []string {
-	var names []string
-	if cfg.SystemType != "" {
-		names = append(names, cfg.SystemType)
+// globalToolsWarning notes a [tools] table in ~/.config/mise/config.toml.
+// mise reads that file after conf.d, so its entries override the layers', and
+// `mise use -g` writes there, so tools added that way live outside the repo.
+func globalToolsWarning(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
 	}
-	if cfg.Hostname != "" {
-		names = append(names, cfg.Hostname)
-	}
-	return names
-}
-
-// printMiseMigrationHint tells the user that packages/*.yml is no longer
-// supported and how to convert. Called once, when the repo version crosses
-// into the mise.toml era.
-func printMiseMigrationHint(dotfilesDir string) {
-	hasOldPackages := false
-	if entries, err := os.ReadDir(filepath.Join(dotfilesDir, "packages")); err == nil {
-		for _, e := range entries {
-			if strings.HasSuffix(e.Name(), ".yml") {
-				hasOldPackages = true
-				break
-			}
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.TrimSpace(line) == "[tools]" {
+			return fmt.Sprintf("%s has [tools]; they override the layers and aren't in the repo (move them into a layer's fragment)", path)
 		}
 	}
-	hasMise := false
-	if _, err := os.Stat(filepath.Join(dotfilesDir, "mise", "mise.toml")); err == nil {
-		hasMise = true
-	}
+	return ""
+}
 
-	if !hasOldPackages && hasMise {
+// printOldMiseLayoutHint explains the move when the repo still has the old
+// layouts: packages/*.yml (before 3.0) or mise/mise.<layer>.toml (3.0).
+func printOldMiseLayoutHint(dotfilesDir string) {
+	old, _ := filepath.Glob(filepath.Join(dotfilesDir, "mise", "mise*.toml"))
+	yml, _ := filepath.Glob(filepath.Join(dotfilesDir, "packages", "*.yml"))
+	if len(old) == 0 && len(yml) == 0 {
 		return
 	}
-
 	fmt.Println()
-	fmt.Println("=== Package format changed ===")
-	fmt.Println("dotgenie 3.x uses mise bootstrap instead of its own installer.")
-	fmt.Println()
-	if hasOldPackages {
-		fmt.Println("Your repo still has packages/*.yml; those files are no longer read.")
+	fmt.Println("  Packages now live in each layer as mise conf.d fragments:")
+	fmt.Printf("    dotfiles/common/%s/10-common.toml\n", dotfiles.MiseConfDir)
+	fmt.Printf("    dotfiles/<system_type>/%s/20-system.toml\n", dotfiles.MiseConfDir)
+	fmt.Printf("    dotfiles/hosts/<hostname>/%s/30-host.toml\n", dotfiles.MiseConfDir)
+	if len(old) > 0 {
+		fmt.Println("  Move mise/mise.toml, mise/mise.<system_type>.toml and mise/mise.<hostname>.toml there")
+		fmt.Println("  (git mv keeps their history); they're no longer read.")
 	}
-	if !hasMise {
-		fmt.Println("Create mise/mise.toml (and optional mise/mise.<system_type>.toml,")
-		fmt.Println("mise/mise.<hostname>.toml) in your dotfiles repo. Starter files and")
-		fmt.Println("example overlays are generated by 'dotgenie new'.")
-		fmt.Println()
-		fmt.Println("Format:")
-		fmt.Println("  [bootstrap.packages]")
-		fmt.Println("  \"pacman:git\" = \"latest\"")
-		fmt.Println("  \"apt:git\"    = \"latest\"")
-		fmt.Println("  \"dnf:git\"    = \"latest\"")
-		fmt.Println()
-		fmt.Println("  [bootstrap.packages.\"brew:git\"]   # gate brew on macos:")
-		fmt.Println("  version = \"latest\"")
-		fmt.Println("  os = [\"macos\"]")
-		fmt.Println()
-		fmt.Println("  [tools]")
-		fmt.Println("  neovim = \"latest\"")
+	if len(yml) > 0 {
+		fmt.Println("  packages/*.yml is no longer read: convert it to [bootstrap.packages] and")
+		fmt.Println("  [tools] (see the README's Package Management section).")
 	}
-	fmt.Println()
-	fmt.Println("Until mise/mise.toml exists, 'dotgenie sync --packages' will skip the install.")
-	fmt.Println()
 }
 
-func relPaths(base string, paths []string) []string {
-	out := make([]string, 0, len(paths))
-	for _, p := range paths {
-		if rel, err := filepath.Rel(base, p); err == nil {
-			out = append(out, rel)
-		} else {
-			out = append(out, p)
-		}
+func relPath(base, path string) string {
+	if rel, err := filepath.Rel(base, path); err == nil {
+		return rel
 	}
-	return out
+	return path
 }

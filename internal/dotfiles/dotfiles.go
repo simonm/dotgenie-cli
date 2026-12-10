@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -69,10 +70,43 @@ func NewManager(dotfilesDir, homeDir, systemType, hostname string) *Manager {
 
 // Layer is one layer of the repo as it applies on this machine.
 type Layer struct {
-	Name     string // "common", the system type, or "hosts/<hostname>"
-	Dir      string // <repo>/dotfiles/<Name>
-	Files    int    // files in the layer, across all targets; 0 if Dir is missing
-	Packages string // the layer's mise config file ("mise.toml", "mise.<name>.toml") if it exists
+	Name  string   // "common", the system type, or "hosts/<hostname>"
+	Dir   string   // <repo>/dotfiles/<Name>
+	Files int      // files in the layer, across all targets; 0 if Dir is missing
+	Mise  []string // the layer's mise config fragments (names under MiseConfDir), sorted
+}
+
+// MiseConfDir is where a layer keeps its mise config, relative to the layer
+// directory. The fragments link into ~/.config/mise/conf.d like any other
+// file, and mise loads conf.d in name order, so naming them 10-common.toml,
+// 20-system.toml and 30-host.toml layers them the way the files layer.
+const MiseConfDir = "home/.config/mise/conf.d"
+
+// MiseFragments returns the full paths of the layer's mise config fragments
+// in name order, the order mise loads them.
+func (l Layer) MiseFragments() []string {
+	paths := make([]string, len(l.Mise))
+	for i, name := range l.Mise {
+		paths[i] = filepath.Join(l.Dir, MiseConfDir, name)
+	}
+	return paths
+}
+
+// miseFragmentNames lists the *.toml files in a layer's MiseConfDir, sorted.
+// mise ignores other files there, and so does dotgenie.
+func miseFragmentNames(layerDir string) []string {
+	entries, err := os.ReadDir(filepath.Join(layerDir, MiseConfDir))
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".toml") && !strings.HasPrefix(e.Name(), ".") {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Strings(names)
+	return names
 }
 
 // Layers returns the layers that apply on this machine, in the order they're
@@ -95,31 +129,10 @@ func (m *Manager) Layers() []Layer {
 			}
 			return nil
 		})
-		if pkg := miseFileFor(name, m.Hostname); pkg != "" {
-			if _, err := os.Stat(filepath.Join(m.DotfilesDir, pkg)); err == nil {
-				l.Packages = pkg
-			}
-		}
+		l.Mise = miseFragmentNames(l.Dir)
 		layers = append(layers, l)
 	}
 	return layers
-}
-
-// miseFileFor returns the mise overlay path (relative to the dotfiles repo
-// root) that corresponds to a given layer name.
-//
-//	common            -> mise/mise.toml
-//	hosts/<hostname>  -> mise/mise.<hostname>.toml
-//	<systemtype>      -> mise/mise.<systemtype>.toml
-func miseFileFor(layerName, hostname string) string {
-	switch {
-	case layerName == "common":
-		return filepath.Join("mise", "mise.toml")
-	case strings.HasPrefix(layerName, "hosts/"):
-		return filepath.Join("mise", "mise."+hostname+".toml")
-	default:
-		return filepath.Join("mise", "mise."+layerName+".toml")
-	}
 }
 
 // CollectFiles gathers all dotfiles from the layers for specified targets

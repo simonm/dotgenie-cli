@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"github.com/simonm/dotgenie/internal/config"
+	"github.com/simonm/dotgenie/internal/dotfiles"
 	"github.com/spf13/cobra"
 )
 
@@ -18,12 +19,13 @@ var newCmd = &cobra.Command{
 
 This creates a starter dotfiles repo with:
   - Directory structure (common/, workstation/, hosts/<hostname>/)
-  - A starter mise.toml for system packages and dev tools
+  - Starter mise config in each layer (.config/mise/conf.d/*.toml) for
+    system packages and dev tools
   - Initial config.yml
 
 After running this, you can:
   1. Add your dotfiles with 'dotgenie adopt'
-  2. Edit mise.toml (and overlays) to declare your packages and tools
+  2. Edit the mise fragments to declare your packages and tools
   3. Run 'dotgenie sync' to link and install
 
 Example:
@@ -70,7 +72,7 @@ func runNew(cmd *cobra.Command, args []string) error {
 	if err := createMiseTemplate(paths.DotfilesDir, cfg); err != nil {
 		return err
 	}
-	fmt.Println("✓ Created mise.toml")
+	fmt.Println("✓ Created mise config (conf.d fragments) in each layer")
 
 	// Create shared config (committed to repo)
 	cfg.RepoVersion = currentRepoVersion
@@ -124,33 +126,29 @@ func runNew(cmd *cobra.Command, args []string) error {
 
 	fmt.Printf("\nNext steps:\n")
 	fmt.Printf("  1. Add dotfiles:     dotgenie adopt ~/.config/nvim\n")
-	fmt.Printf("  2. Edit packages:    $EDITOR %s/mise/mise.toml\n", paths.DotfilesDir)
-	fmt.Printf("                       (see %s/mise/*.example for overlays)\n", paths.DotfilesDir)
+	fmt.Printf("  2. Edit packages:    $EDITOR %s/dotfiles/common/%s/10-common.toml\n", paths.DotfilesDir, dotfiles.MiseConfDir)
+	fmt.Printf("                       (and 20-system.toml in each system type's layer)\n")
 	fmt.Printf("  3. Link and install: dotgenie sync\n")
 	fmt.Printf("  4. Push to GitHub:   cd %s && git remote add origin <url> && git push -u origin main\n", paths.DotfilesDir)
 
 	return nil
 }
 
+// createMiseTemplate writes a starter mise config fragment into the common
+// layer and each system type's layer. sync links them into
+// ~/.config/mise/conf.d, where mise loads them in name order: 10-common.toml,
+// then 20-system.toml, then a host's 30-host.toml if it has one. Rules:
+//   - pacman:/apt:/dnf: are safe as flat strings; mise skips a manager that
+//     isn't on the host.
+//   - brew: MUST be gated with os = ["macos"] or mise installs Homebrew on
+//     Linux.
 func createMiseTemplate(dotfilesDir string, _ *config.Config) error {
-	miseDir := filepath.Join(dotfilesDir, "mise")
-	if err := os.MkdirAll(miseDir, 0755); err != nil {
-		return err
-	}
-
-	// Active base: loaded on every machine. Kept minimal; users add more
-	// as they go. Rules:
-	//   - pacman:/apt:/dnf: are safe as flat strings; mise auto-skips a
-	//     manager that isn't on the host.
-	//   - brew: MUST be gated with os = ["macos"] or mise installs
-	//     Homebrew on Linux.
-	base := `# dotgenie packages: base layer, loaded on every machine.
+	fragments := map[string]string{
+		"common/10-common.toml": `# Packages and tools for every machine (the common layer).
 #
-# Overlays:
-#   mise.<system_type>.toml  - added via mise -E <system_type>
-#   mise.<hostname>.toml     - added via mise -E <hostname>
-#
-# See the .example files in this directory for richer starter configs.
+# dotgenie links this into ~/.config/mise/conf.d. mise loads conf.d in name
+# order, so the system type's 20-system.toml and a host's 30-host.toml
+# (dotfiles/hosts/<hostname>/home/.config/mise/conf.d/) override it.
 
 [bootstrap.packages]
 "pacman:git"  = "latest"
@@ -176,17 +174,8 @@ fd = "latest"
 fzf = "latest"
 bat = "latest"
 starship = "latest"
-`
-	if err := os.WriteFile(filepath.Join(miseDir, "mise.toml"), []byte(base), 0644); err != nil {
-		return err
-	}
-
-	// Example overlay files. Not loaded until copied (dropping the
-	// .example suffix); mise.<env>.toml is the pattern it looks for.
-	examples := map[string]string{
-		"mise.workstation.toml.example": `# Workstation overlay example.
-# Copy to mise.workstation.toml to activate when system_type: workstation.
-# Loaded on top of mise.toml.
+`,
+		"workstation/20-system.toml": `# Workstations (system_type: workstation). Overrides 10-common.toml.
 
 [bootstrap.packages]
 # Build toolchain
@@ -216,9 +205,7 @@ lazygit = "latest"
 yazi = "latest"
 tmux = "latest"
 `,
-		"mise.server.toml.example": `# Server overlay example.
-# Copy to mise.server.toml to activate when system_type: server.
-# Loaded on top of mise.toml.
+		"server/20-system.toml": `# Servers (system_type: server). Overrides 10-common.toml.
 
 [bootstrap.packages]
 "pacman:base-devel"      = "latest"
@@ -235,32 +222,17 @@ tmux = "latest"
 sops = "latest"
 age = "latest"
 `,
-		"mise.minimal.toml.example": `# Minimal overlay example.
-# Copy to mise.minimal.toml to activate when system_type: minimal.
-# Loaded on top of mise.toml. Use for work machines where you want little
-# beyond common.
-
-[tools]
-tmux = "latest"
-`,
-		"mise.hostname.toml.example": `# Per-host overlay example.
-# Rename to mise.<your-hostname>.toml to activate on that machine.
-# Loaded on top of all other layers on the matching host.
-
-[bootstrap.packages]
-# "pacman:some-host-specific-tool" = "latest"
-
-[tools]
-# some-host-specific-tool = "latest"
-`,
 	}
-
-	for name, body := range examples {
-		if err := os.WriteFile(filepath.Join(miseDir, name), []byte(body), 0644); err != nil {
+	for rel, body := range fragments {
+		layer, name := filepath.Split(rel)
+		dir := filepath.Join(dotfilesDir, "dotfiles", layer, dotfiles.MiseConfDir)
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0644); err != nil {
 			return err
 		}
 	}
-
 	return nil
 }
 
@@ -301,13 +273,15 @@ Managed with [dotgenie](https://github.com/simonm/dotgenie-cli).
 
 ## Package Management
 
-Packages and dev tools are declared in %s and overlay files. dotgenie
-runs ` + "`mise bootstrap`" + ` to install them.
+Packages and dev tools are declared in mise config fragments, one per
+layer, under %s. dotgenie links them into ~/.config/mise/conf.d,
+where mise loads them in name order, and runs ` + "`mise bootstrap`" + ` to
+install them.
 
 - %s - every machine
-- %s - overlay for system_type: workstation
-- %s - overlay for system_type: server
-- %s - optional per-host overlay
+- %s - system_type: workstation
+- %s - system_type: server
+- %s - this host only (optional)
 
 `, "```bash\n",
 		`# Install dotgenie
@@ -330,11 +304,11 @@ dotgenie sync
 dotgenie adopt --scope workstation ~/.config/hypr  # Add to workstation
 dotgenie adopt --scope host ~/.config/monitors.xml # Add to this host only
 `, "```\n",
-		"`mise/`",
-		"`mise/mise.toml`",
-		"`mise/mise.workstation.toml`",
-		"`mise/mise.server.toml`",
-		fmt.Sprintf("`mise/mise.%s.toml`", cfg.Hostname),
+		"`dotfiles/<layer>/"+dotfiles.MiseConfDir+"/`",
+		"`common/.../10-common.toml`",
+		"`workstation/.../20-system.toml`",
+		"`server/.../20-system.toml`",
+		fmt.Sprintf("`hosts/%s/.../30-host.toml`", cfg.Hostname),
 	)
 
 	return os.WriteFile(filepath.Join(dotfilesDir, "README.md"), []byte(readme), 0644)

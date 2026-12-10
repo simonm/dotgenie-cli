@@ -17,16 +17,16 @@ func write(t *testing.T, path, body string) {
 	}
 }
 
-// repo is Boron's shape: common files, a server mise overlay but no server
-// folder, and a host layer.
+// repo is Boron's shape: common files with a mise fragment, a host layer,
+// and no server folder.
 func repo(t *testing.T) string {
 	d := t.TempDir()
 	write(t, filepath.Join(d, "dotfiles/common/home/.bashrc"), "common")
 	write(t, filepath.Join(d, "dotfiles/common/home/.config/x"), "common")
 	write(t, filepath.Join(d, "dotfiles/common/home/.config/.gitkeep"), "")
 	write(t, filepath.Join(d, "dotfiles/hosts/boron/home/.config/x"), "host")
-	write(t, filepath.Join(d, "mise/mise.toml"), "[tools]\n")
-	write(t, filepath.Join(d, "mise/mise.server.toml"), "[tools]\n")
+	write(t, filepath.Join(d, "dotfiles/common/home/.config/mise/conf.d/10-common.toml"), "[tools]\n")
+	write(t, filepath.Join(d, "dotfiles/common/home/.config/mise/conf.d/notes.txt"), "not config")
 	return d
 }
 
@@ -34,8 +34,8 @@ func TestLayers(t *testing.T) {
 	d := repo(t)
 	got := NewManager(d, t.TempDir(), "server", "boron").Layers()
 	want := []Layer{
-		{Name: "common", Files: 2, Packages: filepath.Join("mise", "mise.toml")},
-		{Name: "server", Files: 0, Packages: filepath.Join("mise", "mise.server.toml")},
+		{Name: "common", Files: 4, Mise: []string{"10-common.toml"}},
+		{Name: "server", Files: 0},
 		{Name: "hosts/boron", Files: 1},
 	}
 	if len(got) != len(want) {
@@ -43,12 +43,15 @@ func TestLayers(t *testing.T) {
 	}
 	for i, w := range want {
 		g := got[i]
-		if g.Name != w.Name || g.Files != w.Files || g.Packages != w.Packages {
+		if g.Name != w.Name || g.Files != w.Files || strings.Join(g.Mise, ",") != strings.Join(w.Mise, ",") {
 			t.Errorf("layer %d: got %+v, want %+v", i, g, w)
 		}
 		if g.Dir != filepath.Join(d, "dotfiles", w.Name) {
 			t.Errorf("layer %d dir: %s", i, g.Dir)
 		}
+	}
+	if f := got[0].MiseFragments(); len(f) != 1 || f[0] != filepath.Join(d, "dotfiles/common", MiseConfDir, "10-common.toml") {
+		t.Errorf("common fragments: %v", f)
 	}
 	if l := NewManager(d, t.TempDir(), "", "boron").Layers(); len(l) != 2 || l[1].Name != "hosts/boron" {
 		t.Errorf("no system type: %+v", l)

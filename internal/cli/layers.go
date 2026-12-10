@@ -10,7 +10,7 @@ import (
 
 // layerSummary is one line naming the layers in the order they apply, with
 // what each one holds, e.g.
-// "common (42 files, common.yml) -> server (no files, server.yml) -> hosts/boron (3 files)".
+// "common (42 files, mise 10-common.toml) -> server (no files) -> hosts/boron (3 files)".
 func layerSummary(layers []dotfiles.Layer) string {
 	var parts []string
 	for _, l := range layers {
@@ -23,8 +23,8 @@ func layerSummary(layers []dotfiles.Layer) string {
 		default:
 			what = append(what, fmt.Sprintf("%d files", l.Files))
 		}
-		if l.Packages != "" {
-			what = append(what, l.Packages)
+		if len(l.Mise) > 0 {
+			what = append(what, "mise "+strings.Join(l.Mise, ", "))
 		}
 		parts = append(parts, fmt.Sprintf("%s (%s)", l.Name, strings.Join(what, ", ")))
 	}
@@ -43,8 +43,8 @@ func layerWarnings(systemType string, layers []dotfiles.Layer) []string {
 		return []string{fmt.Sprintf("system_type %q isn't a known type (%s); set one in config.local.yml", systemType, types)}
 	}
 	for _, l := range layers {
-		if l.Name == systemType && l.Files == 0 && l.Packages == "" {
-			return []string{fmt.Sprintf("the %s layer is empty: no files in dotfiles/%s/ and no mise/mise.%s.toml", systemType, systemType, systemType)}
+		if l.Name == systemType && l.Files == 0 {
+			return []string{fmt.Sprintf("the %s layer is empty: no files in dotfiles/%s/", systemType, systemType)}
 		}
 	}
 	return nil
