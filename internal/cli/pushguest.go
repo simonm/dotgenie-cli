@@ -114,10 +114,10 @@ func pushGuest(repoDir string, r remote, o pushGuestOpts, out io.Writer) error {
 		return fmt.Errorf("nothing to send: %s takes nothing from common and %s is empty", guest.AllowFile, guest.GuestHome)
 	}
 	if dirty, _ := git(repoDir, "status", "--porcelain", "--", guest.CommonHome, "dotfiles/guest"); dirty != "" {
-		fmt.Fprintln(out, "Note: uncommitted changes in common or guest aren't sent; commit them to include them.")
+		_, _ = fmt.Fprintln(out, "Note: uncommitted changes in common or guest aren't sent; commit them to include them.")
 	}
 
-	fmt.Fprintf(out, "--- Guest: %s ---\n", r.Name())
+	_, _ = fmt.Fprintf(out, "--- Guest: %s ---\n", r.Name())
 	if err := r.Run(guestCheckScript, "", io.Discard); err != nil {
 		return fmt.Errorf("checking %s: %w", r.Name(), err)
 	}
@@ -148,16 +148,16 @@ func pushGuest(repoDir string, r remote, o pushGuestOpts, out io.Writer) error {
 		}
 		return now
 	}
-	fmt.Fprintf(out, "%s %d files\n", verb("Sending", "Would send"), len(files))
+	_, _ = fmt.Fprintf(out, "%s %d files\n", verb("Sending", "Would send"), len(files))
 	if len(clash) > 0 {
-		fmt.Fprintf(out, "%s %d existing files dotgenie didn't put there to <file>.dotgenie-bak.%s:\n", verb("Moving", "Would move"), len(clash), o.Stamp)
+		_, _ = fmt.Fprintf(out, "%s %d existing files dotgenie didn't put there to <file>.dotgenie-bak.%s:\n", verb("Moving", "Would move"), len(clash), o.Stamp)
 		const show = 5
 		for i, p := range clash {
 			if i == show {
-				fmt.Fprintf(out, "  ... and %d more\n", len(clash)-show)
+				_, _ = fmt.Fprintf(out, "  ... and %d more\n", len(clash)-show)
 				break
 			}
-			fmt.Fprintf(out, "  ~/%s\n", p)
+			_, _ = fmt.Fprintf(out, "  ~/%s\n", p)
 		}
 	}
 
@@ -166,10 +166,10 @@ func pushGuest(repoDir string, r remote, o pushGuestOpts, out io.Writer) error {
 			return err
 		}
 		for _, p := range stale {
-			fmt.Fprintf(out, "  Would delete ~/%s (sent before, not any more)\n", p)
+			_, _ = fmt.Fprintf(out, "  Would delete ~/%s (sent before, not any more)\n", p)
 		}
 		if o.Tools {
-			fmt.Fprintln(out, "Would install mise if missing, then run 'mise install'")
+			_, _ = fmt.Fprintln(out, "Would install mise if missing, then run 'mise install'")
 		}
 		return nil
 	}
@@ -184,19 +184,19 @@ func pushGuest(repoDir string, r remote, o pushGuestOpts, out io.Writer) error {
 	}
 	if len(stale) > 0 {
 		for _, p := range stale {
-			fmt.Fprintf(out, "  Deleting ~/%s (sent before, not any more)\n", p)
+			_, _ = fmt.Fprintf(out, "  Deleting ~/%s (sent before, not any more)\n", p)
 		}
 		if err := r.Run(guestRemoveScript, lines(stale), out); err != nil {
 			return fmt.Errorf("deleting old files on %s: %w", r.Name(), err)
 		}
 	}
 	if o.Tools {
-		fmt.Fprintln(out, "--- Tools ---")
+		_, _ = fmt.Fprintln(out, "--- Tools ---")
 		if err := r.Run(guestToolsScript, "", out); err != nil {
 			return fmt.Errorf("installing tools on %s: %w", r.Name(), err)
 		}
 	}
-	fmt.Fprintln(out, "\nGuest up to date")
+	_, _ = fmt.Fprintln(out, "\nGuest up to date")
 	return nil
 }
 
