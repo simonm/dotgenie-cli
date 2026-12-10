@@ -74,6 +74,8 @@ func applyPackagesViaBootstrap(paths config.Paths, cfg *config.Config, dryRun, v
 			return fmt.Errorf("mise binary not found after install")
 		}
 		miseBin = "mise"
+	} else if err := checkMiseVersion(miseBin); err != nil {
+		return err
 	}
 
 	args := []string{"bootstrap", "--only", "packages,tools"}
