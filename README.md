@@ -317,7 +317,7 @@ Some machines aren't yours: servers you log in to, where your personal repo, its
 
 The guest gets no clone, no dotgenie and no git credentials, and edits made there don't flow back. The host name is whatever ssh accepts (a `~/.ssh/config` alias or `user@host`) and is never written to the repo.
 
-On the guest, `~/.local/state/dotgenie/guest-manifest` lists what the last push put there. A push moves aside any file it would overwrite that isn't on that list (`<file>.dotgenie-bak.<time>`), deletes listed files it no longer sends, and touches nothing else: no `--delete`, and existing directories keep their modes. Then it installs mise into `~/.local/bin` if it's missing and runs `mise install` for the guest's tools. The guest needs `rsync` and outbound access to the tools' downloads (GitHub releases, for most).
+On the guest, `~/.local/state/dotgenie/guest-manifest` lists what the last push put there. A push moves aside any file it would overwrite that isn't on that list (`<file>.dotgenie-bak.<time>`), deletes listed files it no longer sends, and touches nothing else. Files go as one tar archive over a single ssh connection; it holds only files and symlinks, so existing directories keep their modes. Then it installs mise into `~/.local/bin` if it's missing and runs `mise install` for the guest's tools. The guest needs `tar` and outbound access to the tools' downloads (GitHub releases, for most).
 
 Your login shell on the guest isn't changed.
 
