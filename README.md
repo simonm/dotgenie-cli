@@ -22,7 +22,7 @@ Or download from [releases](https://github.com/simonm/dotgenie-cli/releases).
 
 ### Dependencies
 
-dotgenie requires `git` for repository operations. Packages and tools are installed by [mise](https://mise.jdx.dev)'s `bootstrap` subcommand, which drives the host package manager (pacman, apt, dnf, or brew) for system packages and mise itself for developer tools. Mise is auto-installed from `https://mise.run` if missing. Missing tools are detected and offered for automatic installation.
+dotgenie requires `git` for repository operations. Packages and tools are installed by [mise](https://mise.jdx.dev)'s `bootstrap` subcommand, which drives the host package manager (pacman, apt, dnf, or brew) for system packages and mise itself for developer tools. Mise is auto-installed from `https://mise.run` if missing. Sync needs mise 2026.8.4 or later (the first that accepts `{ version, os }` tables in `[bootstrap.packages]`) and stops with an upgrade hint if it finds an older one. Missing tools are detected and offered for automatic installation.
 
 ## Quick Start
 
